@@ -17,7 +17,7 @@ import java.util.Set;
 import java.util.concurrent.*;
 
 /**
- * Finds the Note 10 by looking for ADB on port 5551 or 5555, fastest option first:
+ * Finds the Note 10 by looking for ADB on port 5551 (only), fastest option first:
  *   1) the last IP where it was found (saved across app restarts)
  *   2) the /24 subnets this phone is really connected to
  *   3) common home ranges as a fallback
@@ -26,8 +26,9 @@ import java.util.concurrent.*;
  */
 public class DeviceScanner {
     private static final String TAG = "DeviceScanner";
-    // Preferred port first; 5555 is the ADB default the Note 10 falls back to after a reboot.
-    public static final int[] ADB_PORTS = {5551, 5555};
+    public static final int ADB_PORT = 5551;
+    // IPs that answered on 5551 but are not a Note 10; skipped by every scan.
+    private static final Set<String> notNote10 = ConcurrentHashMap.newKeySet();
     private static final int LAST_IP_TIMEOUT_MS = 800;
     // On a LAN an open port answers in a few ms; 400ms is plenty and keeps sweeps short.
     private static final int CONNECT_TIMEOUT_MS = 400;
@@ -52,9 +53,9 @@ public class DeviceScanner {
 
         // 1) Last known IP
         String last = getLastIp(context);
-        if (last != null) {
+        if (last != null && !notNote10.contains(last)) {
             progress(listener, "Probando ultima IP conocida " + last + "...");
-            if (findAdbPort(last, LAST_IP_TIMEOUT_MS) > 0) {
+            if (isPortOpen(last, LAST_IP_TIMEOUT_MS)) {
                 Log.i(TAG, "Found at last known IP " + last);
                 result.add(last);
                 return result;
@@ -81,7 +82,7 @@ public class DeviceScanner {
         }
 
         if (found == null) {
-            progress(listener, "Ningun dispositivo con puerto 5551 o 5555 abierto");
+            progress(listener, "Ningun Note 10 con puerto " + ADB_PORT + " abierto");
             return result;
         }
 
@@ -109,7 +110,8 @@ public class DeviceScanner {
             for (String subnet : subnets) {
                 for (int host : hostOrder(lastOctet)) {
                     final String ip = subnet + "." + host;
-                    cs.submit(() -> findAdbPort(ip, CONNECT_TIMEOUT_MS) > 0 ? ip : null);
+                    if (notNote10.contains(ip)) continue;
+                    cs.submit(() -> isPortOpen(ip, CONNECT_TIMEOUT_MS) ? ip : null);
                     submitted++;
                 }
             }
@@ -118,7 +120,7 @@ public class DeviceScanner {
                 if (f == null) break;
                 String ip = f.get();
                 if (ip != null) {
-                    Log.i(TAG, "ADB open: " + ip);
+                    Log.i(TAG, "Port " + ADB_PORT + " open: " + ip);
                     return ip;
                 }
             }
@@ -145,17 +147,15 @@ public class DeviceScanner {
         return order;
     }
 
-    /** Returns the first ADB port open on this IP (5551, then 5555), or -1 if none. */
-    public static int findAdbPort(String ip, int timeoutMs) {
-        for (int port : ADB_PORTS) {
-            if (isPortOpen(ip, port, timeoutMs)) return port;
-        }
-        return -1;
+    /** Called by ScrcpyClient when the device at this IP turned out not to be a Note 10. */
+    public static void markNotNote10(Context context, String ip) {
+        notNote10.add(ip);
+        if (ip.equals(getLastIp(context))) saveLastIp(context, null);
     }
 
-    private static boolean isPortOpen(String ip, int port, int timeoutMs) {
+    private static boolean isPortOpen(String ip, int timeoutMs) {
         try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(ip, port), timeoutMs);
+            s.connect(new InetSocketAddress(ip, ADB_PORT), timeoutMs);
             return true;
         } catch (Exception e) {
             return false;
@@ -176,7 +176,8 @@ public class DeviceScanner {
         try {
             SharedPreferences p = context.getApplicationContext()
                     .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            p.edit().putString(KEY_LAST_IP, ip).apply();
+            if (ip == null) p.edit().remove(KEY_LAST_IP).apply();
+            else p.edit().putString(KEY_LAST_IP, ip).apply();
         } catch (Exception ignored) {}
     }
 

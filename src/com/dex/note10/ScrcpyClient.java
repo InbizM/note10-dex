@@ -115,12 +115,18 @@ public class ScrcpyClient {
                 // ============ PHASE 1: ADB setup ============
                 listener.onStatusUpdate("Conectando ADB a " + targetIp + "...");
 
-                int adbPort = DeviceScanner.findAdbPort(targetIp, 1500);
-                if (adbPort < 0) adbPort = TARGET_PORT;
-                Socket adbSocket = new Socket(targetIp, adbPort);
+                Socket adbSocket = new Socket(targetIp, TARGET_PORT);
                 adbSocket.setTcpNoDelay(true);
                 adbConn = AdbConnection.create(adbSocket, crypto);
                 adbConn.connect(15000, TimeUnit.MILLISECONDS, false);
+
+                // Only the Note 10 (SM-N970/N971/N975/N976) is accepted
+                String model = shellExec(adbConn, "getprop ro.product.model").replace("__DONE__", "").trim();
+                if (!model.startsWith("SM-N97")) {
+                    listener.onStatusUpdate(targetIp + " no es un Note 10 (" + model + "), se ignora");
+                    DeviceScanner.markNotNote10(context, targetIp);
+                    throw new Exception("Not a Note 10: " + model);
+                }
 
                 // Kill old processes
                 listener.onStatusUpdate("Preparando servidor...");
@@ -254,7 +260,7 @@ public class ScrcpyClient {
         }
     }
 
-    private void shellExec(AdbConnection conn, String cmd) {
+    private String shellExec(AdbConnection conn, String cmd) {
         try {
             AdbStream s = conn.open("shell:" + cmd + "; echo __DONE__");
             AdbInputStream ain = new AdbInputStream(s);
@@ -265,8 +271,10 @@ public class ScrcpyClient {
                 sb.append(new String(buf, 0, r));
                 if (sb.toString().contains("__DONE__")) break;
             }
+            return sb.toString();
         } catch (Exception e) {
             Log.w(TAG, "shellExec error: " + e.getMessage());
+            return "";
         }
     }
 
